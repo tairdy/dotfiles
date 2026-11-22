@@ -127,6 +127,39 @@ local function set_message(buf, msg)
 	vim.bo[buf].modified = false
 end
 
+-- headless の LibreOffice は fontconfig でフォントを探すが、そのままだと macOS のフォントが
+-- 見えず同梱の欧文フォントで描くので日本語が化ける。macOS のフォントと Windows 日本語フォントの代替を教える
+local function fontconfig_file()
+	local path = cache_dir .. "/fonts.conf"
+	local lines = {
+		'<?xml version="1.0"?>',
+		'<!DOCTYPE fontconfig SYSTEM "fonts.dtd">',
+		"<fontconfig>",
+		"  <dir>/System/Library/Fonts</dir>",
+		"  <dir>/Library/Fonts</dir>",
+		"  <dir>~/Library/Fonts</dir>",
+		("  <cachedir>%s/fontconfig</cachedir>"):format(cache_dir),
+		-- LibreOffice は独自の代替候補から丸ゴシックを選びがちなので使わせない
+		"  <selectfont><rejectfont><pattern><patelt name=\"family\"><string>Hiragino Maru Gothic ProN</string></patelt></pattern></rejectfont></selectfont>",
+	}
+	-- writefile は要素内の改行を NUL にするので 1 行ずつ足す
+	local alias = function(families, to)
+		for _, f in ipairs(families) do
+			lines[#lines + 1] = ("  <alias binding=\"same\"><family>%s</family><prefer><family>%s</family></prefer></alias>"):format(f, to)
+		end
+	end
+	alias({
+		"Meiryo", "Meiryo UI", "メイリオ", "游ゴシック", "Yu Gothic", "Yu Gothic UI", "游ゴシック Medium",
+		"MS Gothic", "MS PGothic", "MS UI Gothic", "ＭＳ ゴシック", "ＭＳ Ｐゴシック",
+		"BIZ UDPGothic", "BIZ UDゴシック", "sans-serif",
+	}, "Hiragino Sans")
+	alias({ "游明朝", "Yu Mincho", "MS Mincho", "MS PMincho", "ＭＳ 明朝", "ＭＳ Ｐ明朝", "serif" }, "Hiragino Mincho ProN")
+	lines[#lines + 1] = "</fontconfig>"
+	vim.fn.mkdir(cache_dir, "p")
+	vim.fn.writefile(lines, path)
+	return path
+end
+
 local function open_office(buf, file)
 	local bin = soffice()
 	if not bin then
@@ -134,14 +167,16 @@ local function open_office(buf, file)
 		return
 	end
 	local stat = vim.uv.fs_stat(file)
-	local out_dir = cache_dir .. "/" .. vim.fn.sha256(file .. (stat and stat.mtime.sec or "")):sub(1, 12)
+	-- "fc" はフォント設定を入れる前の文字化けした変換キャッシュを使わないための目印
+	local out_dir = cache_dir .. "/" .. vim.fn.sha256(file .. (stat and stat.mtime.sec or "") .. "fc"):sub(1, 12)
 	local pdf = out_dir .. "/" .. vim.fn.fnamemodify(file, ":t:r") .. ".pdf"
 	if vim.uv.fs_stat(pdf) then
 		return show(buf, pdf)
 	end
 	set_message(buf, "PDF に変換中...")
 	vim.fn.mkdir(out_dir, "p")
-	vim.system({ bin, "--headless", "--convert-to", "pdf", "--outdir", out_dir, file }, {}, function(res)
+	local cmd = { bin, "--headless", "--convert-to", "pdf", "--outdir", out_dir, file }
+	vim.system(cmd, { env = { FONTCONFIG_FILE = fontconfig_file() } }, function(res)
 		vim.schedule(function()
 			if res.code ~= 0 or not vim.uv.fs_stat(pdf) then
 				set_message(buf, "変換に失敗しました: " .. (res.stderr or ""))
