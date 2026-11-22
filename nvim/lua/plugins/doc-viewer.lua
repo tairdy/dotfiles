@@ -3,6 +3,7 @@
 -- 操作: n / <Right> 次ページ, p / <Left> 前ページ, gg 先頭, G 末尾, o 外部アプリで開く
 
 local cache_dir = vim.fn.stdpath("cache") .. "/docview"
+local density = 300 -- PDF を png にするときの dpi。粗ければ上げる (重くなる)
 
 local function soffice()
 	if vim.fn.executable("soffice") == 1 then
@@ -28,7 +29,7 @@ local function show(buf, pdf)
 	local state = { page = 1, total = page_count(pdf) }
 
 	local stat = vim.uv.fs_stat(pdf)
-	local page_dir = cache_dir .. "/" .. vim.fn.sha256(pdf .. (stat and stat.mtime.sec or "")):sub(1, 12) .. "-pages"
+	local page_dir = cache_dir .. "/" .. vim.fn.sha256(pdf .. (stat and stat.mtime.sec or "")):sub(1, 12) .. "-" .. density
 	vim.fn.mkdir(page_dir, "p")
 
 	local function attach(png, page)
@@ -48,7 +49,7 @@ local function show(buf, pdf)
 		end
 		vim.api.nvim_echo({ { ("rendering page %d/%d..."):format(page, state.total) } }, false, {})
 		vim.system({
-			"magick", "-density", "150", ("%s[%d]"):format(pdf, page - 1),
+			"magick", "-density", tostring(density), ("%s[%d]"):format(pdf, page - 1),
 			"-background", "white", "-alpha", "remove", png,
 		}, {}, function(res)
 			vim.schedule(function()
