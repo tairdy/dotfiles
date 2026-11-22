@@ -1,0 +1,146 @@
+-- PDF / PowerPoint viewer (Ghostty の kitty graphics protocol で表示)
+-- 必要: brew install imagemagick ghostscript / brew install --cask libreoffice (pptx 用)
+-- 操作: n / <Right> 次ページ, p / <Left> 前ページ, gg 先頭, G 末尾, o 外部アプリで開く
+
+local cache_dir = vim.fn.stdpath("cache") .. "/docview"
+
+local function soffice()
+	if vim.fn.executable("soffice") == 1 then
+		return "soffice"
+	end
+	local app = "/Applications/LibreOffice.app/Contents/MacOS/soffice"
+	if vim.fn.executable(app) == 1 then
+		return app
+	end
+end
+
+local function page_count(pdf)
+	local out = vim.fn.system({ "magick", "identify", "-ping", "-format", "%n\n", pdf })
+	return tonumber(vim.split(out, "\n")[1]) or 1
+end
+
+local function show(buf, pdf)
+	local state = { page = 1, total = page_count(pdf) }
+
+	local stat = vim.uv.fs_stat(pdf)
+	local page_dir = cache_dir .. "/" .. vim.fn.sha256(pdf .. (stat and stat.mtime.sec or "")):sub(1, 12) .. "-pages"
+	vim.fn.mkdir(page_dir, "p")
+
+	local function attach(png, page)
+		if not vim.api.nvim_buf_is_valid(buf) or state.page ~= page then
+			return
+		end
+		Snacks.image.buf.attach(buf, { src = png })
+		vim.api.nvim_echo({ { ("page %d/%d"):format(page, state.total) } }, false, {})
+	end
+
+	-- ページ単位で png に変換してキャッシュ
+	local function render()
+		local page = state.page
+		local png = ("%s/%d.png"):format(page_dir, page)
+		if vim.uv.fs_stat(png) then
+			return attach(png, page)
+		end
+		vim.api.nvim_echo({ { ("rendering page %d/%d..."):format(page, state.total) } }, false, {})
+		vim.system({
+			"magick", "-density", "150", ("%s[%d]"):format(pdf, page - 1),
+			"-background", "white", "-alpha", "remove", png,
+		}, {}, function(res)
+			vim.schedule(function()
+				if res.code ~= 0 then
+					vim.notify("PDF の描画に失敗: " .. (res.stderr or ""), vim.log.levels.ERROR)
+					return
+				end
+				attach(png, page)
+			end)
+		end)
+	end
+
+	local function go(n)
+		state.page = math.max(1, math.min(state.total, n))
+		render()
+	end
+
+	local map = function(lhs, fn)
+		vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true, silent = true })
+	end
+	map("n", function() go(state.page + 1) end)
+	map("<Right>", function() go(state.page + 1) end)
+	map("p", function() go(state.page - 1) end)
+	map("<Left>", function() go(state.page - 1) end)
+	map("gg", function() go(1) end)
+	map("G", function() go(state.total) end)
+	map("o", function() vim.ui.open(vim.api.nvim_buf_get_name(buf)) end)
+
+	render()
+end
+
+local function set_message(buf, msg)
+	vim.bo[buf].modifiable = true
+	vim.api.nvim_buf_set_lines(buf, 0, -1, false, { msg })
+	vim.bo[buf].modifiable = false
+	vim.bo[buf].modified = false
+end
+
+local function open_office(buf, file)
+	local bin = soffice()
+	if not bin then
+		set_message(buf, "LibreOffice が見つかりません: brew install --cask libreoffice")
+		return
+	end
+	local stat = vim.uv.fs_stat(file)
+	local out_dir = cache_dir .. "/" .. vim.fn.sha256(file .. (stat and stat.mtime.sec or "")):sub(1, 12)
+	local pdf = out_dir .. "/" .. vim.fn.fnamemodify(file, ":t:r") .. ".pdf"
+	if vim.uv.fs_stat(pdf) then
+		return show(buf, pdf)
+	end
+	set_message(buf, "PDF に変換中...")
+	vim.fn.mkdir(out_dir, "p")
+	vim.system({ bin, "--headless", "--convert-to", "pdf", "--outdir", out_dir, file }, {}, function(res)
+		vim.schedule(function()
+			if res.code ~= 0 or not vim.uv.fs_stat(pdf) then
+				set_message(buf, "変換に失敗しました: " .. (res.stderr or ""))
+				return
+			end
+			show(buf, pdf)
+		end)
+	end)
+end
+
+local office_exts = { "pptx", "ppt", "docx", "doc", "xlsx", "xls", "odp", "odt", "ods" }
+
+return {
+	"folke/snacks.nvim",
+	priority = 1000,
+	lazy = false,
+	opts = {
+		image = {
+			enabled = true,
+			-- pdf はページ送りのため下の自前ハンドラで扱う
+			formats = { "png", "jpg", "jpeg", "gif", "bmp", "webp", "tiff", "heic", "avif", "icns" },
+		},
+	},
+	config = function(_, opts)
+		require("snacks").setup(opts)
+
+		local group = vim.api.nvim_create_augroup("docview", { clear = true })
+		local patterns = { "*.pdf" }
+		for _, ext in ipairs(office_exts) do
+			patterns[#patterns + 1] = "*." .. ext
+		end
+
+		vim.api.nvim_create_autocmd("BufReadCmd", {
+			group = group,
+			pattern = patterns,
+			callback = function(ev)
+				local buf, file = ev.buf, vim.fn.fnamemodify(ev.file, ":p")
+				Snacks.util.bo(buf, { buftype = "nofile", swapfile = false, modifiable = false })
+				if file:lower():match("%.pdf$") then
+					show(buf, file)
+				else
+					open_office(buf, file)
+				end
+			end,
+		})
+	end,
+}
