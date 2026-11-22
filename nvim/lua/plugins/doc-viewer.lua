@@ -4,6 +4,7 @@
 
 local cache_dir = vim.fn.stdpath("cache") .. "/docview"
 local density = 300 -- PDF を png にするときの dpi。粗ければ上げる (重くなる)
+local prefetch_pages = 5 -- 表示中ページの先を何ページ先読みするか
 
 local function soffice()
 	if vim.fn.executable("soffice") == 1 then
@@ -40,26 +41,64 @@ local function show(buf, pdf)
 		vim.api.nvim_echo({ { ("page %d/%d"):format(page, state.total) } }, false, {})
 	end
 
-	-- ページ単位で png に変換してキャッシュ
-	local function render()
-		local page = state.page
-		local png = ("%s/%d.png"):format(page_dir, page)
-		if vim.uv.fs_stat(png) then
-			return attach(png, page)
+	local pending = {} ---@type table<number, boolean>
+	local png_of = function(page)
+		return ("%s/%d.png"):format(page_dir, page)
+	end
+
+	-- first..last ページを ghostscript で png にしてキャッシュ (magick 経由より速い)
+	-- 書きかけの png を表示しないよう、一時ディレクトリに出してから rename する
+	local function rasterize(first, last)
+		local tmp = ("%s/tmp-%d-%d"):format(page_dir, first, last)
+		vim.fn.mkdir(tmp, "p")
+		for p = first, last do
+			pending[p] = true
 		end
-		vim.api.nvim_echo({ { ("rendering page %d/%d..."):format(page, state.total) } }, false, {})
 		vim.system({
-			"magick", "-density", tostring(density), ("%s[%d]"):format(pdf, page - 1),
-			"-background", "white", "-alpha", "remove", png,
+			"gs", "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER", "-sDEVICE=png16m",
+			"-r" .. density, "-dTextAlphaBits=4", "-dGraphicsAlphaBits=4",
+			"-dFirstPage=" .. first, "-dLastPage=" .. last,
+			"-o", tmp .. "/%d.png", pdf,
 		}, {}, function(res)
+			for p = first, last do
+				vim.uv.fs_rename(("%s/%d.png"):format(tmp, p - first + 1), png_of(p))
+			end
+			vim.uv.fs_rmdir(tmp)
 			vim.schedule(function()
+				for p = first, last do
+					pending[p] = nil
+				end
 				if res.code ~= 0 then
 					vim.notify("PDF の描画に失敗: " .. (res.stderr or ""), vim.log.levels.ERROR)
-					return
+				elseif state.page >= first and state.page <= last then
+					attach(png_of(state.page), state.page)
 				end
-				attach(png, page)
 			end)
 		end)
+	end
+
+	-- 現在ページの先の数ページを裏で描いておく
+	local function prefetch(page)
+		local first, last
+		for p = page + 1, math.min(state.total, page + prefetch_pages) do
+			if not pending[p] and not vim.uv.fs_stat(png_of(p)) then
+				first, last = first or p, p
+			end
+		end
+		if first then
+			rasterize(first, last)
+		end
+	end
+
+	local function render()
+		local page = state.page
+		if vim.uv.fs_stat(png_of(page)) then
+			attach(png_of(page), page)
+		elseif not pending[page] then
+			vim.api.nvim_echo({ { ("rendering page %d/%d..."):format(page, state.total) } }, false, {})
+			rasterize(page, page)
+		end
+		prefetch(page)
 	end
 
 	local function go(n)
