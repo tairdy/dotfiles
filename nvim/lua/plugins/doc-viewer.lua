@@ -15,8 +15,13 @@ local function soffice()
 end
 
 local function page_count(pdf)
-	local out = vim.fn.system({ "magick", "identify", "-ping", "-format", "%n\n", pdf })
-	return tonumber(vim.split(out, "\n")[1]) or 1
+	-- magick identify は PDF だと常に 1 を返すので ghostscript で数える
+	local ps_path = pdf:gsub("[\\()]", "\\%0")
+	local out = vim.fn.system({
+		"gs", "-q", "-dNODISPLAY", "-dNOSAFER", "-dBATCH",
+		"-c", ("(%s) (r) file runpdfbegin pdfpagecount = quit"):format(ps_path),
+	})
+	return tonumber(vim.trim(out):match("%d+$")) or 1
 end
 
 local function show(buf, pdf)
