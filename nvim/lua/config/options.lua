@@ -38,12 +38,13 @@ vim.cmd([[let &t_Ce = "\e[4:0m"]])
 -- Clipboard
 vim.opt.clipboard = "unnamedplus"
 
--- ESC時に英数入力に
+-- ノーマルモードに入った時だけ英数入力に(挿入・置換・コマンドライン・ターミナルから)
 if vim.fn.has('mac') == 1 then
-  vim.api.nvim_create_autocmd({ 'FocusGained', 'InsertLeave', 'CmdlineLeave' }, {
-    pattern = '*',
+  vim.api.nvim_create_autocmd('ModeChanged', {
+    pattern = { '[iRct]*:n', 't:nt' },
     callback = function()
-      vim.fn.system([[osascript -l JavaScript -e 'Application("System Events").keyCode(102)']])
+      -- 102 = 英数キー。非同期なので操作を止めない
+      vim.system({ 'osascript', '-l', 'JavaScript', '-e', 'Application("System Events").keyCode(102)' })
     end
   })
 end
