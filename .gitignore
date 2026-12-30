@@ -13,3 +13,6 @@ zed/prompts/
 # embedded git repositories
 rio/rio-terminal/
 fish/fish_variables
+
+# links created by iTerm2 (contain machine-specific paths)
+iterm2/
