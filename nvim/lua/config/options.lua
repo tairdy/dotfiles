@@ -43,8 +43,8 @@ if vim.fn.has('mac') == 1 then
   vim.api.nvim_create_autocmd('ModeChanged', {
     pattern = { '[iRct]*:n', 't:nt' },
     callback = function()
-      -- 102 = 英数キー。非同期なので操作を止めない
-      vim.system({ 'osascript', '-l', 'JavaScript', '-e', 'Application("System Events").keyCode(102)' })
+      -- 長く動くプロセスでは入力ソースの情報が古くなるため、別プロセスで切り替える
+      vim.system({ vim.v.progpath, '--clean', '--headless', '-l', vim.fn.stdpath('config') .. '/scripts/ime-ascii.lua' })
     end
   })
 end
