@@ -5,7 +5,7 @@ return {
 		require("lualine").setup({
 			options = {
 				--theme = "solarized_dark",
-        theme = "catppuccin",
+        theme = "catppuccin-nvim",
 			},
 		})
 	end,
